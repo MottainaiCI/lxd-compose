@@ -56,13 +56,13 @@ type ProtocolIncus struct {
 	oidcClient *oidcClient
 
 	tempPath string
+
+	maxResponseSize int64
 }
 
 // Disconnect gets rid of any background goroutines.
 func (r *ProtocolIncus) Disconnect() {
-	if r.ctxConnected.Err() != nil {
-		r.ctxConnectedCancel()
-	}
+	r.ctxConnectedCancel()
 }
 
 // GetConnectionInfo returns the basic connection information used to interact with the server.
@@ -199,7 +199,7 @@ func (r *ProtocolIncus) addClientHeaders(req *http.Request) {
 	}
 
 	if r.oidcClient != nil {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", r.oidcClient.getAccessToken()))
+		r.oidcClient.setAuthHeaders(req.Header)
 	}
 }
 
@@ -212,10 +212,21 @@ func (r *ProtocolIncus) RequireAuthenticated(authenticated bool) {
 //
 // This should only be used by internal Incus tools.
 func (r *ProtocolIncus) RawQuery(method string, path string, data any, ETag string) (*api.Response, string, error) {
+	return r.RawQueryWithHeaders(method, path, data, ETag, nil)
+}
+
+// RawQueryWithHeaders is RawQuery with additional request headers.
+//
+// The headers are applied last, so they override any header set by the client
+// itself (e.g. Content-Type). A header name mapped to an empty list of values
+// removes that header from the request.
+//
+// This should only be used by internal Incus tools.
+func (r *ProtocolIncus) RawQueryWithHeaders(method string, path string, data any, ETag string, headers http.Header) (*api.Response, string, error) {
 	// Generate the URL
 	url := fmt.Sprintf("%s%s", r.httpBaseURL.String(), path)
 
-	return r.rawQuery(method, url, data, ETag)
+	return r.rawQuery(method, url, data, ETag, headers)
 }
 
 // RawWebsocket allows directly connection to Incus API websockets
@@ -232,6 +243,15 @@ func (r *ProtocolIncus) RawOperation(method string, path string, data any, ETag 
 }
 
 // Internal functions.
+// parseResponse parses a response, bounding how much of it is read when a limit is set.
+func (r *ProtocolIncus) parseResponse(resp *http.Response) (*api.Response, string, error) {
+	if r.maxResponseSize > 0 {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, r.maxResponseSize)
+	}
+
+	return incusParseResponse(resp)
+}
+
 func incusParseResponse(resp *http.Response) (*api.Response, string, error) {
 	// Get the ETag
 	etag := resp.Header.Get("ETag")
@@ -258,9 +278,9 @@ func incusParseResponse(resp *http.Response) (*api.Response, string, error) {
 	return &response, etag, nil
 }
 
-// rawQuery is a method that sends an HTTP request to the Incus server with the provided method, URL, data, and ETag.
+// rawQuery is a method that sends an HTTP request to the Incus server with the provided method, URL, data, ETag and headers.
 // It processes the request based on the data's type and handles the HTTP response, returning parsed results or an error if it occurs.
-func (r *ProtocolIncus) rawQuery(method string, url string, data any, ETag string) (*api.Response, string, error) {
+func (r *ProtocolIncus) rawQuery(method string, url string, data any, ETag string, headers http.Header) (*api.Response, string, error) {
 	var req *http.Request
 	var err error
 
@@ -321,6 +341,16 @@ func (r *ProtocolIncus) rawQuery(method string, url string, data any, ETag strin
 		req.Header.Set("If-Match", ETag)
 	}
 
+	// Apply the caller provided headers, overriding any of the defaults set above.
+	for name, values := range headers {
+		if len(values) == 0 {
+			req.Header.Del(name)
+			continue
+		}
+
+		req.Header[http.CanonicalHeaderKey(name)] = values
+	}
+
 	// Send the request
 	resp, err := r.DoHTTP(req)
 	if err != nil {
@@ -329,7 +359,7 @@ func (r *ProtocolIncus) rawQuery(method string, url string, data any, ETag strin
 
 	defer logger.WarnOnError(resp.Body.Close, "Failed to close response body")
 
-	return incusParseResponse(resp)
+	return r.parseResponse(resp)
 }
 
 // setURLQueryAttributes modifies the supplied URL's query string with the client's current target and project.
@@ -374,7 +404,7 @@ func (r *ProtocolIncus) query(method string, path string, data any, ETag string)
 	}
 
 	// Run the actual query
-	return r.rawQuery(method, url, data, ETag)
+	return r.rawQuery(method, url, data, ETag, nil)
 }
 
 // queryStruct sends a query to the Incus server, then converts the response metadata into the specified target struct.
@@ -403,7 +433,7 @@ func (r *ProtocolIncus) queryOperation(method string, path string, data any, ETa
 	// Attempt to setup an early event listener
 	var listener *EventListener
 
-	skipListener := r.skipEvents
+	skipListener := r.getSkipEvents()
 	if !skipListener {
 		var err error
 
@@ -479,13 +509,14 @@ func (r *ProtocolIncus) rawWebsocket(url string) (*websocket.Conn, error) {
 	conn, resp, err := r.DoWebsocket(dialer, url, req)
 	if err != nil {
 		if resp != nil {
-			apiResp, _, parseErr := incusParseResponse(resp)
-			if parseErr != nil {
-				err = errors.Join(err, parseErr)
+			apiResp, _, parseErr := r.parseResponse(resp)
+			if apiResp != nil && apiResp.Type == api.ErrorResponse {
+				// The server's error is more useful than the generic handshake failure.
+				return nil, parseErr
 			}
 
-			if apiResp != nil && apiResp.Error != "" {
-				err = errors.Join(err, errors.New(apiResp.Error))
+			if parseErr != nil {
+				err = errors.Join(err, parseErr)
 			}
 		}
 
@@ -523,9 +554,27 @@ func (r *ProtocolIncus) websocket(path string) (*websocket.Conn, error) {
 
 // WithContext returns a client that will add context.Context.
 func (r *ProtocolIncus) WithContext(ctx context.Context) InstanceServer {
-	rr := r
-	rr.ctx = ctx
-	return rr
+	return &ProtocolIncus{
+		ctx:                  ctx,
+		ctxConnected:         r.ctxConnected,
+		ctxConnectedCancel:   r.ctxConnectedCancel,
+		server:               r.server,
+		http:                 r.http,
+		httpCertificate:      r.httpCertificate,
+		httpBaseURL:          r.httpBaseURL,
+		httpProtocol:         r.httpProtocol,
+		httpUserAgent:        r.httpUserAgent,
+		httpUnixPath:         r.httpUnixPath,
+		requireAuthenticated: r.requireAuthenticated,
+		clusterTarget:        r.clusterTarget,
+		project:              r.project,
+		eventConns:           make(map[string]*websocket.Conn),
+		eventListeners:       make(map[string][]*EventListener),
+		skipEvents:           r.getSkipEvents(),
+		oidcClient:           r.oidcClient,
+		tempPath:             r.tempPath,
+		maxResponseSize:      r.maxResponseSize,
+	}
 }
 
 // getUnderlyingHTTPTransport returns the *http.Transport used by the http client. If the http

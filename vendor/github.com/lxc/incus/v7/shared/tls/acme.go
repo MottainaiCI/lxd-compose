@@ -1,8 +1,10 @@
 package tls
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -10,15 +12,19 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+
+	"golang.org/x/net/idna"
 
 	"github.com/lxc/incus/v7/shared/subprocess"
 	"github.com/lxc/incus/v7/shared/util"
 )
 
 // CertificateNeedsUpdate returns true if the domain doesn't match the certificate's DNS names
-// or it's valid for less than the threshold.
-func CertificateNeedsUpdate(domain string, cert *x509.Certificate, threshold time.Duration) bool {
-	if time.Now().After(cert.NotAfter.Add(-threshold)) {
+// or more than 80% of its validity period has elapsed.
+func CertificateNeedsUpdate(domain string, cert *x509.Certificate) bool {
+	validity := cert.NotAfter.Sub(cert.NotBefore)
+	if time.Now().After(cert.NotBefore.Add(time.Duration(float64(validity) * 0.8))) {
 		return true
 	}
 
@@ -116,20 +122,71 @@ func RunACMEChallenge(ctx context.Context, dir, caURL, domain, email, challengeT
 	}
 
 	// Load the generated certificate.
-	certData, err := os.ReadFile(filepath.Join(dir, "certificates", fmt.Sprintf("%s.crt", domains[0])))
+	certName := legoCertificateName(domains[0])
+	certData, err := os.ReadFile(filepath.Join(dir, "certificates", fmt.Sprintf("%s.crt", certName)))
 	if err != nil {
 		return nil, nil, err
 	}
 
-	caData, err := os.ReadFile(filepath.Join(dir, "certificates", fmt.Sprintf("%s.issuer.crt", domains[0])))
+	caData, err := os.ReadFile(filepath.Join(dir, "certificates", fmt.Sprintf("%s.issuer.crt", certName)))
 	if err != nil {
 		return nil, nil, err
 	}
 
-	keyData, err := os.ReadFile(filepath.Join(dir, "certificates", fmt.Sprintf("%s.key", domains[0])))
+	keyData, err := os.ReadFile(filepath.Join(dir, "certificates", fmt.Sprintf("%s.key", certName)))
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return append(certData, caData...), keyData, nil
+	return appendIssuerChain(certData, caData), keyData, nil
+}
+
+// legoCertificateName returns the file name lego uses for the certificate of a domain (wildcards and IDNA get rewritten).
+func legoCertificateName(domain string) string {
+	safe, err := idna.ToASCII(strings.NewReplacer(":", "-", "*", "_").Replace(domain))
+	if err != nil {
+		safe = domain
+	}
+
+	return strings.Join(strings.FieldsFunc(safe, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '-' && r != '_' && r != '.' && r != '@'
+	}), "")
+}
+
+// appendIssuerChain appends the issuer certificates to the certificate chain, skipping any already present.
+func appendIssuerChain(certData []byte, caData []byte) []byte {
+	existing := map[string]bool{}
+
+	rest := certData
+	for {
+		var block *pem.Block
+
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+
+		existing[string(block.Bytes)] = true
+	}
+
+	chain := bytes.Clone(certData)
+
+	rest = caData
+	for {
+		var block *pem.Block
+
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+
+		if existing[string(block.Bytes)] {
+			continue
+		}
+
+		existing[string(block.Bytes)] = true
+		chain = append(chain, pem.EncodeToMemory(block)...)
+	}
+
+	return chain
 }

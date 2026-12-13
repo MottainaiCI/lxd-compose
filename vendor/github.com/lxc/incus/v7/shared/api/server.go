@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -133,19 +134,19 @@ type ServerStorageDriverInfo struct {
 	// Example: zfs
 	//
 	// API extension: server_supported_storage_drivers
-	Name string
+	Name string `json:"name" yaml:"name"`
 
 	// Version of the driver
 	// Example: 0.8.4-1ubuntu11
 	//
 	// API extension: server_supported_storage_drivers
-	Version string
+	Version string `json:"version" yaml:"version"`
 
 	// Whether the driver has remote volumes
 	// Example: false
 	//
 	// API extension: server_supported_storage_drivers
-	Remote bool
+	Remote bool `json:"remote" yaml:"remote"`
 }
 
 // ServerPut represents the modifiable fields of a server configuration
@@ -228,10 +229,15 @@ func (srv *Server) Writable() ServerPut {
 
 // isConfigKeySensitive is used to check if a given configuration key is likely to be sensitive and should be censored.
 func isConfigKeySensitive(key string) bool {
+	// Sensitive keys that aren't covered by the suffix check.
+	if slices.Contains([]string{"acme.eab.kid", "acme.provider.environment", "oidc.client.id"}, key) {
+		return true
+	}
+
 	fields := strings.Split(key, ".")
 	segment := fields[len(fields)-1]
 
-	for _, suffix := range []string{"key", "cert", "password", "secret", "token"} {
+	for _, suffix := range []string{"key", "cert", "hmac", "password", "secret", "token"} {
 		if strings.HasSuffix(segment, suffix) {
 			return true
 		}
@@ -246,7 +252,7 @@ type ServerFiltered struct {
 
 	// Number of supported API extensions
 	// Example: 412
-	APIExtensionsCount int `json:"api_extensions_count"`
+	APIExtensionsCount int `json:"api_extensions_count" yaml:"api_extensions_count"`
 }
 
 // MarshalYAML is used as a workaround to keep the field ordering the same in the output by injecting api_extensions_count at the right spot.

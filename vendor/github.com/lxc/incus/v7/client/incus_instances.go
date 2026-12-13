@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gorilla/websocket"
 	"github.com/pkg/sftp"
@@ -588,7 +589,7 @@ func (r *ProtocolIncus) CreateInstanceFromBackup(args InstanceBackupArgs) (Opera
 	defer logger.WarnOnError(resp.Body.Close, "Failed to close response body")
 
 	// Handle errors
-	response, _, err := incusParseResponse(resp)
+	response, _, err := r.parseResponse(resp)
 	if err != nil {
 		return nil, err
 	}
@@ -713,6 +714,10 @@ func (r *ProtocolIncus) tryCreateInstance(req api.InstancesPost, urls []string, 
 		select {
 		case err = <-chConnect:
 		case err = <-chWait:
+			// The source being done doesn't tell us how the target fared.
+			if err == nil {
+				err = <-chConnect
+			}
 		}
 
 		rop.err = err
@@ -884,6 +889,11 @@ func (r *ProtocolIncus) CopyInstance(source InstanceServer, instance api.Instanc
 	// migration source to allow overriding the per-device pools.
 	if source.HasExtension("dependent") {
 		sourceReq.Devices = req.Devices
+	}
+
+	// Leave the source paused once the live migration completes.
+	if args != nil && args.KeepPaused && source.HasExtension("instance_migration_keep_paused") {
+		sourceReq.KeepPaused = true
 	}
 
 	// Push mode migration
@@ -1120,6 +1130,10 @@ func (r *ProtocolIncus) tryMigrateInstance(source InstanceServer, name string, r
 		select {
 		case err = <-chConnect:
 		case err = <-chWait:
+			// The source being done doesn't tell us how the target fared.
+			if err == nil {
+				err = <-chConnect
+			}
 		}
 
 		rop.err = err
@@ -1302,11 +1316,35 @@ func (r *ProtocolIncus) ExecInstance(instanceName string, exec api.InstanceExecP
 		}
 	}
 
+	// Figure out which websockets are needed.
+	wsNames := []string{}
 	if fds[api.SecretNameControl] != "" {
-		conn, err := r.GetOperationWebsocket(opAPI.ID, fds[api.SecretNameControl])
-		if err != nil {
-			return nil, err
+		wsNames = append(wsNames, api.SecretNameControl)
+	}
+
+	if exec.Interactive {
+		if fds["0"] != "" && args.Stdin != nil && args.Stdout != nil {
+			wsNames = append(wsNames, "0")
 		}
+	} else {
+		for _, name := range []string{"0", "1", "2"} {
+			if fds[name] != "" {
+				wsNames = append(wsNames, name)
+			}
+		}
+	}
+
+	// Connect to all of them concurrently as the server waits for the full set before starting the command.
+	conns, err := r.getExecWebsockets(opAPI.ID, fds, wsNames)
+	if err != nil {
+		return nil, err
+	}
+
+	if conns[api.SecretNameControl] != nil {
+		conn := conns[api.SecretNameControl]
+
+		// The server only sends pings on this connection.
+		conn.SetReadLimit(ws.ControlMessageMaxSize)
 
 		go func() {
 			_, _, _ = conn.ReadMessage() // Consume pings from server.
@@ -1320,81 +1358,65 @@ func (r *ProtocolIncus) ExecInstance(instanceName string, exec api.InstanceExecP
 
 	if exec.Interactive {
 		// Handle interactive sections
-		if args.Stdin != nil && args.Stdout != nil {
-			// Connect to the websocket
-			conn, err := r.GetOperationWebsocket(opAPI.ID, fds["0"])
-			if err != nil {
-				return nil, err
-			}
-
-			// And attach stdin and stdout to it
+		conn := conns["0"]
+		if conn != nil {
+			// Attach stdin and stdout to it
 			go func() {
 				ws.MirrorRead(conn, args.Stdin)
-				<-ws.MirrorWrite(conn, args.Stdout)
+				<-ws.MirrorDone(ws.MirrorWrite(conn, args.Stdout))
 				_ = conn.Close()
 
 				if args.DataDone != nil {
 					close(args.DataDone)
 				}
 			}()
-		} else {
-			if args.DataDone != nil {
-				close(args.DataDone)
-			}
+		} else if args.DataDone != nil {
+			close(args.DataDone)
 		}
 	} else {
 		// Handle non-interactive sessions
+		var stdinDone <-chan struct{}
 		dones := make(map[int]chan error)
-		conns := []*websocket.Conn{}
+		stdConns := map[int]*websocket.Conn{}
 
 		// Handle stdin
-		if fds["0"] != "" {
-			conn, err := r.GetOperationWebsocket(opAPI.ID, fds["0"])
-			if err != nil {
-				return nil, err
-			}
+		if conns["0"] != nil {
+			conn := conns["0"]
+
+			// The server only sends pings on this connection.
+			conn.SetReadLimit(ws.ControlMessageMaxSize)
 
 			go func() {
 				_, _, _ = conn.ReadMessage() // Consume pings from server.
 			}()
 
-			conns = append(conns, conn)
-			dones[0] = ws.MirrorRead(conn, args.Stdin)
+			stdConns[0] = conn
+			stdinDone = ws.MirrorDone(ws.MirrorRead(conn, args.Stdin))
 		}
 
 		waitConns := 0 // Used for keeping track of when stdout and stderr have finished.
 
 		// Handle stdout
-		if fds["1"] != "" {
-			conn, err := r.GetOperationWebsocket(opAPI.ID, fds["1"])
-			if err != nil {
-				return nil, err
-			}
-
+		if conns["1"] != nil {
 			// Discard Stdout from remote command if output writer not supplied.
 			if args.Stdout == nil {
 				args.Stdout = io.Discard
 			}
 
-			conns = append(conns, conn)
-			dones[1] = ws.MirrorWrite(conn, args.Stdout)
+			stdConns[1] = conns["1"]
+			dones[1] = ws.MirrorWrite(conns["1"], args.Stdout)
 			waitConns++
 		}
 
 		// Handle stderr
-		if fds["2"] != "" {
-			conn, err := r.GetOperationWebsocket(opAPI.ID, fds["2"])
-			if err != nil {
-				return nil, err
-			}
-
+		if conns["2"] != nil {
 			// Discard Stderr from remote command if output writer not supplied.
 			if args.Stderr == nil {
 				args.Stderr = io.Discard
 			}
 
-			conns = append(conns, conn)
-			dones[2] = ws.MirrorWrite(conn, args.Stderr)
+			stdConns[2] = conns["2"]
+			dones[2] = ws.MirrorWrite(conns["2"], args.Stderr)
 			waitConns++
 		}
 
@@ -1402,25 +1424,32 @@ func (r *ProtocolIncus) ExecInstance(instanceName string, exec api.InstanceExecP
 		go func() {
 			for {
 				select {
-				case <-dones[0]:
-					// Handle stdin finish, but don't wait for it if output channels
-					// have all finished.
-					dones[0] = nil
-					_ = conns[0].Close()
-				case <-dones[1]:
+				case <-stdinDone:
+					// Keep the websocket open, closing it now can drop data still in transit.
+					stdinDone = nil
+				case err := <-dones[1]:
 					dones[1] = nil
-					_ = conns[1].Close()
+					_ = stdConns[1].Close()
 					waitConns--
-				case <-dones[2]:
+
+					if err != nil && args.DataErr == nil {
+						args.DataErr = err
+					}
+
+				case err := <-dones[2]:
 					dones[2] = nil
-					_ = conns[2].Close()
+					_ = stdConns[2].Close()
 					waitConns--
+
+					if err != nil && args.DataErr == nil {
+						args.DataErr = err
+					}
 				}
 
 				if waitConns <= 0 {
-					// Close stdin websocket if defined and not already closed.
-					if dones[0] != nil {
-						conns[0].Close()
+					// Close stdin websocket if defined.
+					if stdConns[0] != nil {
+						_ = stdConns[0].Close()
 					}
 
 					break
@@ -1434,6 +1463,57 @@ func (r *ProtocolIncus) ExecInstance(instanceName string, exec api.InstanceExecP
 	}
 
 	return op, nil
+}
+
+// getExecWebsockets connects to the named exec websockets concurrently, closing them all on failure.
+func (r *ProtocolIncus) getExecWebsockets(opID string, fds map[string]string, names []string) (map[string]*websocket.Conn, error) {
+	var wg sync.WaitGroup
+	var lock sync.Mutex
+	errs := map[string]error{}
+	conns := map[string]*websocket.Conn{}
+
+	for _, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			conn, err := r.GetOperationWebsocket(opID, fds[name])
+
+			lock.Lock()
+			defer lock.Unlock()
+
+			if err != nil {
+				errs[name] = err
+				return
+			}
+
+			conns[name] = conn
+		}()
+	}
+
+	wg.Wait()
+
+	// A short command can finish before the optional control websocket connects.
+	if len(errs) == 1 && errs[api.SecretNameControl] != nil {
+		op, _, err := r.GetOperation(opID)
+		if err == nil && op.StatusCode.IsFinal() {
+			delete(errs, api.SecretNameControl)
+		}
+	}
+
+	for _, name := range names {
+		if errs[name] == nil {
+			continue
+		}
+
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+
+		return nil, errs[name]
+	}
+
+	return conns, nil
 }
 
 // GetInstanceFile retrieves the provided path from the instance.
@@ -1498,7 +1578,7 @@ func (r *ProtocolIncus) GetInstanceFile(instanceName string, filePath string) (i
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1619,7 +1699,7 @@ func (r *ProtocolIncus) CreateInstanceFile(instanceName string, filePath string,
 	}
 
 	// Check the return value for a cleaner error
-	_, _, err = incusParseResponse(resp)
+	_, _, err = r.parseResponse(resp)
 	if err != nil {
 		return err
 	}
@@ -1734,7 +1814,7 @@ func (r *ProtocolIncus) rawConn(method string, apiURL *url.URL, protocol string,
 	}
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -2368,7 +2448,7 @@ func (r *ProtocolIncus) GetInstanceLogfile(name string, filename string) (io.Rea
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -2428,7 +2508,7 @@ func (r *ProtocolIncus) getInstanceExecOutputLogFile(name string, filename strin
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -2553,7 +2633,7 @@ func (r *ProtocolIncus) GetInstanceTemplateFile(instanceName string, templateNam
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -2600,7 +2680,7 @@ func (r *ProtocolIncus) CreateInstanceTemplateFile(instanceName string, template
 	resp, err := r.DoHTTP(req)
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return err
 		}
@@ -2709,7 +2789,7 @@ func (r *ProtocolIncus) ConsoleInstance(instanceName string, console api.Instanc
 	// And attach stdin and stdout to it
 	go func() {
 		_, writeDone := ws.Mirror(conn, args.Terminal)
-		<-writeDone
+		<-ws.MirrorDone(writeDone)
 		_ = conn.Close()
 	}()
 
@@ -2805,7 +2885,7 @@ func (r *ProtocolIncus) ConsoleInstanceDynamic(instanceName string, console api.
 
 		// Attach reader/writer.
 		_, writeDone := ws.Mirror(conn, rwc)
-		<-writeDone
+		<-ws.MirrorDone(writeDone)
 		_ = conn.Close()
 
 		return nil
@@ -2848,7 +2928,7 @@ func (r *ProtocolIncus) GetInstanceConsoleLog(instanceName string, _ *InstanceCo
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -3040,7 +3120,7 @@ func (r *ProtocolIncus) GetInstanceBackupFile(instanceName string, name string, 
 	defer close(doneCh)
 
 	if response.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(response)
+		_, _, err := r.parseResponse(response)
 		if err != nil {
 			return nil, err
 		}
@@ -3117,7 +3197,7 @@ func (r *ProtocolIncus) CreateInstanceBackupStream(instanceName string, backup a
 	defer close(doneCh)
 
 	if response.StatusCode != http.StatusOK {
-		_, _, err = incusParseResponse(response)
+		_, _, err = r.parseResponse(response)
 		if err != nil {
 			return err
 		}
@@ -3255,7 +3335,7 @@ func (r *ProtocolIncus) GetInstanceDebugMemory(name string, format string) (io.R
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -3333,7 +3413,7 @@ func (r *ProtocolIncus) getInstanceNVRAM(name string, guid string, varName strin
 
 	// Check the return value for a cleaner error
 	if resp.StatusCode != http.StatusOK {
-		_, _, err := incusParseResponse(resp)
+		_, _, err := r.parseResponse(resp)
 		if err != nil {
 			return nil, err
 		}
@@ -3449,6 +3529,26 @@ func (r *ProtocolIncus) DeleteInstanceNVRAMGUIDVar(name string, guid string, var
 	return nil
 }
 
+// UpdateInstanceNVRAM sets interpreted OVMF variables on an instance or deletes them, in bulk.
+func (r *ProtocolIncus) UpdateInstanceNVRAM(name string, vars map[string]map[string]*api.InstanceNVRAMVariablePut) error {
+	if !r.HasExtension("instance_nvram_bulk_update") {
+		return errors.New(`The server is missing the required "instance_nvram_bulk_update" API extension`)
+	}
+
+	path, _, err := r.instanceTypeToPath(api.InstanceTypeVM)
+	if err != nil {
+		return err
+	}
+
+	// Send the request
+	_, _, err = r.query("PATCH", fmt.Sprintf("%s/%s/nvram", path, url.PathEscape(name)), vars, "")
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
 // UpdateRawInstanceNVRAMGUIDVar sets raw OVMF variables on an instance.
 func (r *ProtocolIncus) UpdateRawInstanceNVRAMGUIDVar(name string, guid string, varName string, data []byte, attributes uint32, timestamp int64) error {
 	if !r.HasExtension("instance_nvram") {
@@ -3485,7 +3585,7 @@ func (r *ProtocolIncus) UpdateRawInstanceNVRAMGUIDVar(name string, guid string, 
 	}
 
 	// Handle errors
-	_, _, err = incusParseResponse(resp)
+	_, _, err = r.parseResponse(resp)
 	if err != nil {
 		return err
 	}

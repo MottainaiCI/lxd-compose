@@ -64,9 +64,9 @@ func HttpRequest(client *http.Client, req *http.Request, response any) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBodySize+1))
 	if err != nil {
-		return fmt.Errorf("unable to read response body: %v", err)
+		return fmt.Errorf("unable to read response body: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -78,9 +78,13 @@ func HttpRequest(client *http.Client, req *http.Request, response any) error {
 		return &oidcErr
 	}
 
+	if int64(len(body)) > MaxResponseBodySize {
+		return ErrResponseBodyTooLarge
+	}
+
 	err = json.Unmarshal(body, response)
 	if err != nil {
-		return fmt.Errorf("failed to unmarshal response: %v %s", err, body)
+		return fmt.Errorf("failed to unmarshal response: %w %s", err, body)
 	}
 	return nil
 }

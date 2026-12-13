@@ -184,6 +184,7 @@ type InstanceServer interface {
 	GetRawInstanceNVRAMGUIDVar(name string, guid string, varName string) (resp []byte, attributes uint32, err error)
 	GetInstanceNVRAMGUIDVar(name string, guid string, varName string) (resp *api.InstanceNVRAMVariable, ETag string, err error)
 	DeleteInstanceNVRAMGUIDVar(name string, guid string, varName string) error
+	UpdateInstanceNVRAM(name string, vars map[string]map[string]*api.InstanceNVRAMVariablePut) error
 	UpdateRawInstanceNVRAMGUIDVar(name string, guid string, varName string, data []byte, attributes uint32, timestamp int64) error
 	UpdateInstanceNVRAMGUIDVar(name string, guid string, varName string, data api.InstanceNVRAMVariablePut, ETag string) error
 
@@ -472,6 +473,7 @@ type InstanceServer interface {
 
 	// Internal functions (for internal use)
 	RawQuery(method string, path string, data any, queryETag string) (resp *api.Response, ETag string, err error)
+	RawQueryWithHeaders(method string, path string, data any, queryETag string, headers http.Header) (resp *api.Response, ETag string, err error)
 	RawWebsocket(path string) (conn *websocket.Conn, err error)
 	RawOperation(method string, path string, data any, queryETag string) (op Operation, ETag string, err error)
 }
@@ -543,6 +545,9 @@ type ImageFileRequest struct {
 	// Path retriever for image delta downloads
 	// If set, it must return the path to the image file or an empty string if not available
 	DeltaSourceRetriever func(fingerprint string, file string) string
+
+	// Maximum unpacked size of an OCI image (0 for no limit)
+	MaxUnpackedSize int64
 }
 
 // The ImageFileResponse struct is used as the response for image downloads.
@@ -558,6 +563,9 @@ type ImageFileResponse struct {
 
 	// Size of the rootfs file
 	RootfsSize int64
+
+	// SHA-256 of the downloaded files, when computed
+	Fingerprint string
 }
 
 // The ImageCopyArgs struct is used to pass additional options during image copy.
@@ -620,6 +628,10 @@ type StorageVolumeBackupArgs struct {
 
 	// Name to import backup as
 	Name string
+
+	// Remote backup to import instead of BackupFile
+	// API extension: storage_volume_backup_import
+	Source *api.BackupSource
 }
 
 // The InstanceBackupArgs struct is used when creating a instance from a backup.
@@ -647,6 +659,9 @@ type InstanceCopyArgs struct {
 
 	// If set, the instance running state will be transferred (live migration)
 	Live bool
+
+	// If set, the instance is left paused on the source once the live migration completes.
+	KeepPaused bool
 
 	// If set, only the instance will copied, its snapshots won't
 	InstanceOnly bool
@@ -711,6 +726,9 @@ type InstanceExecArgs struct {
 
 	// Channel that will be closed when all data operations are done
 	DataDone chan bool
+
+	// Set before DataDone is closed if the command output couldn't be fully received
+	DataErr error
 }
 
 // The InstanceFileArgs struct is used to pass the various options for a instance file upload.

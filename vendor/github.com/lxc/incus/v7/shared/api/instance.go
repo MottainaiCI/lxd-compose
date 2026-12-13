@@ -85,6 +85,12 @@ type InstancePost struct {
 	// Example: false
 	Live bool `json:"live" yaml:"live"`
 
+	// Whether to transfer a running instance incrementally
+	// Example: false
+	//
+	// API extension: instance_refresh_migration
+	Refresh bool `json:"refresh" yaml:"refresh"`
+
 	// Whether snapshots should be discarded (migration only)
 	// Example: false
 	InstanceOnly bool `json:"instance_only" yaml:"instance_only"`
@@ -114,19 +120,25 @@ type InstancePost struct {
 	// Example: {"security.nesting": "true"}
 	//
 	// API extension: instance_move_config
-	Config ConfigMap
+	Config ConfigMap `json:"config" yaml:"config"`
 
 	// Instance devices.
 	// Example: {"root": {"type": "disk", "pool": "default", "path": "/"}}
 	//
 	// API extension: instance_move_config
-	Devices DevicesMap
+	Devices DevicesMap `json:"devices" yaml:"devices"`
 
 	// List of profiles applied to the instance.
 	// Example: ["default"]
 	//
 	// API extension: instance_move_config
-	Profiles []string
+	Profiles []string `json:"profiles" yaml:"profiles"`
+
+	// Whether to leave the instance paused on the source once a live migration completes (migration only)
+	// Example: false
+	//
+	// API extension: instance_migration_keep_paused
+	KeepPaused bool `json:"keep_paused,omitempty" yaml:"keep_paused,omitempty"`
 }
 
 // InstancePostTarget represents the migration target host and operation.

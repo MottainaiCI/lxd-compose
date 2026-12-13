@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +23,7 @@ type operation struct {
 	listener     *EventListener
 	handlerReady bool
 	handlerLock  sync.Mutex
+	handlers     []*EventTarget
 	skipListener bool
 
 	chActive     chan bool
@@ -70,7 +74,19 @@ func (op *operation) AddHandler(function func(api.Operation)) (*EventTarget, err
 		function(newOp)
 	}
 
-	return op.listener.AddHandler([]string{"operation"}, wrapped)
+	// Track the target so it survives listener reconnections.
+	target := &EventTarget{
+		function: wrapped,
+		types:    []string{"operation"},
+	}
+
+	op.handlers = append(op.handlers, target)
+
+	if op.listener != nil {
+		op.listener.addTarget(target)
+	}
+
+	return target, nil
 }
 
 // Cancel will request that Incus cancels the operation (if supported).
@@ -81,6 +97,36 @@ func (op *operation) Cancel() error {
 // Get returns the API operation struct.
 func (op *operation) Get() api.Operation {
 	return op.Operation
+}
+
+// connectSecretKeys are the operation metadata keys holding per-connection
+// websocket secrets. The server returns them only in the synchronous create
+// response and strips them from later renders (events and queries), so keep
+// this in sync with the server's strip list.
+var connectSecretKeys = []string{api.SecretNameControl, api.SecretNameFilesystem, api.SecretNameState, "fds"}
+
+// applyUpdate replaces the tracked operation, preserving the per-connection
+// websocket secrets delivered in the create response but absent from later renders.
+func (op *operation) applyUpdate(newOp api.Operation) {
+	for _, key := range connectSecretKeys {
+		_, ok := newOp.Metadata[key]
+		if ok {
+			continue
+		}
+
+		value, ok := op.Metadata[key]
+		if !ok {
+			continue
+		}
+
+		if newOp.Metadata == nil {
+			newOp.Metadata = map[string]any{}
+		}
+
+		newOp.Metadata[key] = value
+	}
+
+	op.Operation = newOp
 }
 
 // GetWebsocket returns a raw websocket connection from the operation.
@@ -97,6 +143,14 @@ func (op *operation) RemoveHandler(target *EventTarget) error {
 	// Make sure we're not racing with ourselves
 	op.handlerLock.Lock()
 	defer op.handlerLock.Unlock()
+
+	// Stop tracking the target.
+	for i, entry := range op.handlers {
+		if entry == target {
+			op.handlers = slices.Delete(op.handlers, i, i+1)
+			break
+		}
+	}
 
 	// If the listener is gone, just return
 	if op.listener == nil {
@@ -115,7 +169,7 @@ func (op *operation) Refresh() error {
 	}
 
 	// Update the operation struct
-	op.Operation = *newOp
+	op.applyUpdate(*newOp)
 
 	return nil
 }
@@ -128,18 +182,39 @@ func (op *operation) Wait() error {
 // WaitContext lets you wait until the operation reaches a final state with context.Context.
 func (op *operation) WaitContext(ctx context.Context) error {
 	if op.skipListener {
+		// Round the timeout up so the wait context ends the wait rather than the server.
 		timeout := -1
 		deadline, ok := ctx.Deadline()
 		if ok {
-			timeout = int(time.Until(deadline).Seconds())
+			timeout = int((time.Until(deadline) + time.Second - 1) / time.Second)
 		}
 
-		opAPI, _, err := op.r.GetOperationWait(op.ID, timeout)
+		// Abort the request when either the wait or the client context ends.
+		reqCtx, cancel := context.WithCancel(op.r.ctx)
+		defer cancel()
+
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+
+		opAPI, _, err := op.r.WithContext(reqCtx).GetOperationWait(op.ID, timeout)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
 			return err
 		}
 
-		op.Operation = *opAPI
+		op.applyUpdate(*opAPI)
+
+		// The server returns the current state once its own timeout is reached.
+		if !opAPI.StatusCode.IsFinal() {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			return fmt.Errorf("Operation still %s after the wait timed out", opAPI.Status)
+		}
 
 		if opAPI.Err != "" {
 			return errors.New(opAPI.Err)
@@ -170,7 +245,7 @@ func (op *operation) WaitContext(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
-		// Tear down the listener, cancel the server-side operation and unblock the monitor.
+		// Tear down the listener and unblock the monitor, the operation keeps running on the server.
 		op.handlerLock.Lock()
 		if op.listener != nil {
 			op.listener.Disconnect()
@@ -179,7 +254,6 @@ func (op *operation) WaitContext(ctx context.Context) error {
 
 		op.handlerLock.Unlock()
 
-		_ = op.Cancel()
 		op.closeChActive()
 
 		return ctx.Err()
@@ -211,8 +285,6 @@ func (op *operation) setupListener() error {
 		return nil
 	}
 
-	op.handlerReady = true
-
 	// Get a new listener
 	if op.listener == nil {
 		listener, err := op.r.GetEvents()
@@ -222,6 +294,8 @@ func (op *operation) setupListener() error {
 
 		op.listener = listener
 	}
+
+	op.handlerReady = true
 
 	// Setup the handler
 	chReady := make(chan bool)
@@ -245,7 +319,7 @@ func (op *operation) setupListener() error {
 		}
 
 		// Update the struct
-		op.Operation = newOp
+		op.applyUpdate(newOp)
 
 		// And check if we're done
 		if op.StatusCode.IsFinal() {
@@ -258,13 +332,19 @@ func (op *operation) setupListener() error {
 	if err != nil {
 		op.listener.Disconnect()
 		op.listener = nil
-		op.closeChActive()
+		op.handlerReady = false
 		close(chReady)
 
 		return err
 	}
 
+	// Re-register any user handlers (needed after a reconnection).
+	for _, target := range op.handlers {
+		op.listener.addTarget(target)
+	}
+
 	// Monitor event listener
+	listener := op.listener
 	go func() {
 		<-chReady
 
@@ -272,8 +352,7 @@ func (op *operation) setupListener() error {
 		op.handlerLock.Lock()
 
 		// Check if we're done already (because of another event)
-		listener := op.listener
-		if listener == nil {
+		if op.listener != listener {
 			op.handlerLock.Unlock()
 			return
 		}
@@ -283,16 +362,87 @@ func (op *operation) setupListener() error {
 		// Wait for the listener or operation to be done
 		select {
 		case <-listener.ctx.Done():
-			op.handlerLock.Lock()
-			if op.listener != nil {
-				op.Err = listener.err.Error()
-				op.closeChActive()
-			}
-
-			op.handlerLock.Unlock()
 		case <-op.chActive:
 			return
 		}
+
+		op.handlerLock.Lock()
+
+		// Check if the operation is done or moved to another listener.
+		if op.listener != listener {
+			op.handlerLock.Unlock()
+			return
+		}
+
+		// A deliberate disconnection, don't try to reconnect.
+		if listener.err == nil {
+			op.Err = "Lost connection to the event listener"
+			op.closeChActive()
+			op.handlerLock.Unlock()
+
+			return
+		}
+
+		// Websocket operations can't be resumed as their data connections are gone too.
+		if op.Class == api.OperationClassWebsocket {
+			op.Err = fmt.Sprintf("Lost connection to the event listener: %v", listener.err)
+			op.closeChActive()
+			op.handlerLock.Unlock()
+
+			return
+		}
+
+		// The connection failed, get ready for a reconnection attempt.
+		op.listener = nil
+		op.handlerReady = false
+		op.handlerLock.Unlock()
+
+		// Attempt to reconnect, giving up after 30 seconds of continuous failure.
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			err := op.setupListener()
+			if err == nil {
+				return
+			}
+
+			// The server is reachable but the operation is gone.
+			if api.StatusErrorCheck(err, http.StatusNotFound) {
+				break
+			}
+
+			// Give up if the client itself disconnected.
+			if op.r.ctxConnected.Err() != nil {
+				break
+			}
+
+			// Fall back to polling the operation in case events remain unavailable.
+			op.handlerLock.Lock()
+			err = op.Refresh()
+			if err == nil {
+				// The operation is still reachable, keep trying.
+				deadline = time.Now().Add(30 * time.Second)
+
+				if op.StatusCode.IsFinal() {
+					op.closeChActive()
+					op.handlerLock.Unlock()
+
+					return
+				}
+			}
+
+			op.handlerLock.Unlock()
+
+			time.Sleep(2 * time.Second)
+		}
+
+		// Reconnection failed, report the original error.
+		op.handlerLock.Lock()
+		if !op.handlerReady {
+			op.Err = fmt.Sprintf("Lost connection to the event listener and failed to reconnect: %v", listener.err)
+			op.closeChActive()
+		}
+
+		op.handlerLock.Unlock()
 	}()
 
 	// And do a manual refresh to avoid races
@@ -300,7 +450,7 @@ func (op *operation) setupListener() error {
 	if err != nil {
 		op.listener.Disconnect()
 		op.listener = nil
-		op.closeChActive()
+		op.handlerReady = false
 		close(chReady)
 
 		return err

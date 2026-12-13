@@ -119,8 +119,10 @@ func (r *ProtocolIncus) UseProject(name string) InstanceServer {
 		project:              name,
 		eventConns:           make(map[string]*websocket.Conn),  // New project specific listener conns.
 		eventListeners:       make(map[string][]*EventListener), // New project specific listeners.
-		skipEvents:           r.skipEvents,
+		skipEvents:           r.getSkipEvents(),
 		oidcClient:           r.oidcClient,
+		tempPath:             r.tempPath,
+		maxResponseSize:      r.maxResponseSize,
 	}
 }
 
@@ -143,9 +145,11 @@ func (r *ProtocolIncus) UseTarget(name string) InstanceServer {
 		project:              r.project,
 		eventConns:           make(map[string]*websocket.Conn),  // New target specific listener conns.
 		eventListeners:       make(map[string][]*EventListener), // New target specific listeners.
-		skipEvents:           r.skipEvents,
+		skipEvents:           r.getSkipEvents(),
 		oidcClient:           r.oidcClient,
 		clusterTarget:        name,
+		tempPath:             r.tempPath,
+		maxResponseSize:      r.maxResponseSize,
 	}
 }
 
@@ -287,8 +291,8 @@ func (r *ProtocolIncus) ApplyServerPreseed(config api.InitPreseed) error {
 	// Apply network configuration function.
 	applyNetwork := func(target api.InitNetworksProjectPost) error {
 		network, etag, err := r.UseProject(target.Project).GetNetwork(target.Name)
-		if err != nil {
-			// Create the network if doesn't exist.
+		if err != nil || !network.Managed {
+			// Create the network if it doesn't exist or is currently unmanaged.
 			err := r.UseProject(target.Project).CreateNetwork(target.NetworksPost)
 			if err != nil {
 				return fmt.Errorf("Failed to create local member network %q in project %q: %w", target.Name, target.Project, err)
