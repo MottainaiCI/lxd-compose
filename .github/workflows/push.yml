@@ -27,16 +27,14 @@ jobs:
 
       - name: Install deps
         run: |
-            sudo -E env "PATH=$PATH" make deps &&
-            sudo pip install j2cli
-
-      - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v4
-        with:
-          install-only: true
+          sudo -E env "PATH=$PATH" make deps &&
+          sudo pip install j2cli
+        env:
+          GOVERSION: ${{ env.GOVERSION }}
 
       - name: Build test
-        run: sudo -E env "PATH=$PATH" make goreleaser-snapshot
+        run: |
+          sudo -E env "PATH=$PATH" make goreleaser-snapshot
         env:
           GOVERSION: ${{ env.GOVERSION }}
 
@@ -45,3 +43,9 @@ jobs:
           sudo -E env "PATH=$PATH" make test-coverage
         env:
           GOVERSION: ${{ env.GOVERSION }}
+
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@v4
+        with:
+          install-only: true
+
