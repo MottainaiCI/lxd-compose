@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2021-2023  Daniele Rondina <geaaru@gmail.org>
+Copyright © 2021-2026 Daniele Rondina <geaaru@macaronios.org>
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -23,12 +23,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	log "github.com/geaaru/tar-formers/pkg/logger"
 	specs "github.com/geaaru/tar-formers/pkg/specs"
+	"github.com/geaaru/tar-formers/pkg/tools"
 
 	"golang.org/x/sync/semaphore"
 )
@@ -41,9 +43,10 @@ var mutex sync.Mutex
 var optimusPrime *TarFormers = nil
 
 type TarFileOperation struct {
-	Rename  bool
-	NewName string
-	Skip    bool
+	Rename      bool
+	NewName     string
+	NewLinkname string
+	Skip        bool
 }
 
 // Function handler to
@@ -76,6 +79,9 @@ type TarFormers struct {
 
 	flushMutex sync.Mutex
 	FlushErrs  []error
+
+	// Task Metadata of the elaborated files
+	summary *specs.TaskSummary `yaml:"task_summary,omitempty" json:"task_summary,omitempty"`
 }
 
 func SetDefaultTarFormers(t *TarFormers) {
@@ -111,6 +117,8 @@ func NewTarFormersWithLog(config *specs.Config, defLog bool) *TarFormers {
 	}
 	return ans
 }
+
+func (t *TarFormers) GetSummary() *specs.TaskSummary { return t.summary }
 
 func (t *TarFormers) SetReader(reader io.Reader) {
 	t.reader = reader
@@ -157,6 +165,10 @@ func (t *TarFormers) RunTaskWriter(task *specs.SpecFile) error {
 	t.TaskWriter = task
 	t.TaskWriter.Prepare()
 
+	if t.TaskWriter.Summary {
+		t.summary = specs.NewTaskSummary()
+	}
+
 	tarWriter := tar.NewWriter(t.writer)
 	defer tarWriter.Close()
 
@@ -183,6 +195,10 @@ func (t *TarFormers) RunTaskBridge(in, out *specs.SpecFile) error {
 	t.Task.Prepare()
 	t.TaskWriter.Prepare()
 
+	if t.Task.Summary {
+		t.summary = specs.NewTaskSummary()
+	}
+
 	tarWriter := tar.NewWriter(t.writer)
 	defer tarWriter.Close()
 
@@ -198,6 +214,11 @@ func (t *TarFormers) RunTaskBridge(in, out *specs.SpecFile) error {
 
 func (t *TarFormers) HandlerTarBridgeFlow(
 	tarReader *tar.Reader, tarWriter *tar.Writer) error {
+	return t.handleTarBridgeFlow(tarReader, tarWriter, nil)
+}
+
+func (t *TarFormers) handleTarBridgeFlow(
+	tarReader *tar.Reader, tarWriter *tar.Writer, seen map[string]bool) error {
 	var ans error = nil
 
 	for {
@@ -214,14 +235,19 @@ func (t *TarFormers) HandlerTarBridgeFlow(
 		}
 
 		name := header.Name
+		linkName := ""
+		if header.Typeflag == tar.TypeLink {
+			linkName = header.Linkname
+		}
 
 		// Call file handler also for file that could be skipped and permit
 		// to notify this to users.
 		if t.HasFileHandler() && t.Task.IsFileTriggered(name) {
 			opts := TarFileOperation{
-				Rename:  false,
-				NewName: "",
-				Skip:    false,
+				Rename:      false,
+				NewName:     "",
+				NewLinkname: "",
+				Skip:        false,
 			}
 
 			err := t.fileHandler(name, "", header, tarReader, &opts, t)
@@ -240,6 +266,24 @@ func (t *TarFormers) HandlerTarBridgeFlow(
 				t.Logger.Debug(fmt.Sprintf(
 					"File %s renamed in %s from reader callback.",
 					header.Name, name))
+
+				if opts.NewLinkname != "" {
+					linkName = opts.NewLinkname
+				}
+			}
+		} else {
+
+			// Drop initial / for header name
+			name = strings.TrimPrefix(t.Task.GetRename(name), "/")
+			if name == "" {
+				continue
+			}
+			if linkName != "" {
+				// Drop initial / for linkName
+				linkName = strings.TrimPrefix(t.Task.GetRename(linkName), "/")
+				if linkName == "" {
+					return fmt.Errorf("empty hard link target after renaming %q", name)
+				}
 			}
 		}
 
@@ -254,9 +298,10 @@ func (t *TarFormers) HandlerTarBridgeFlow(
 		// and permit to notify this to users
 		if t.HasFileWriterHandler() && t.TaskWriter.IsFileTriggered(name) {
 			opts := TarFileOperation{
-				Rename:  false,
-				NewName: "",
-				Skip:    false,
+				Rename:      false,
+				NewName:     "",
+				NewLinkname: "",
+				Skip:        false,
 			}
 
 			err := t.fileWriterHandler(name, fnewname, header, tarWriter, &opts, t)
@@ -269,11 +314,16 @@ func (t *TarFormers) HandlerTarBridgeFlow(
 			if opts.Skip {
 				t.Logger.Debug(fmt.Sprintf(
 					"File %s skipped from writer callback.", name))
-				return nil
+				continue
 			}
 
 			if opts.Rename {
 				name = opts.NewName
+
+				if opts.NewLinkname != "" {
+					linkName = opts.NewLinkname
+				}
+
 			} else {
 				name = fnewname
 			}
@@ -286,10 +336,26 @@ func (t *TarFormers) HandlerTarBridgeFlow(
 			continue
 		}
 
+		if seen != nil {
+			key := path.Clean(name)
+			if seen[key] {
+				t.Logger.Debug(fmt.Sprintf("File %s already written by bridge.", name))
+				continue
+			}
+			seen[key] = true
+		}
+
 		t.Logger.Debug(fmt.Sprintf("Processing file %s -> %s of type %d",
 			header.Name, name, header.Typeflag))
 
 		header.Name = name
+
+		if linkName != "" && header.Typeflag == tar.TypeLink {
+
+			t.Logger.Debug(fmt.Sprintf("On file %s change link %s -> %s",
+				header.Name, header.Linkname, linkName))
+			header.Linkname = linkName
+		}
 
 		// Write tar header
 		err = tarWriter.WriteHeader(header)
@@ -299,20 +365,44 @@ func (t *TarFormers) HandlerTarBridgeFlow(
 				name, err.Error())
 		}
 
+		fIdentity := specs.NewFileIdentity(header.Typeflag, name)
+		fIdentity.Size = header.Size
+
 		switch header.Typeflag {
 		case tar.TypeReg, tar.TypeRegA:
-			nb, err := io.Copy(tarWriter, tarReader)
+
+			var writer io.Writer = tarWriter
+			hashes := tools.NewFileHashesWriter()
+			if t.Task.Summary {
+				writer = io.MultiWriter(
+					tarWriter,
+					hashes,
+				)
+			}
+
+			nb, err := io.Copy(writer, tarReader)
 			if err != nil {
 				return fmt.Errorf(
 					"Error on write file %s: %s", name, err.Error())
 			}
 			if nb != header.Size {
 				return fmt.Errorf(
-					"For file %s written %s instead of %s bytes.",
-					nb, header.Size)
+					"For file %s written %d instead of %d bytes.",
+					name, nb, header.Size)
+			}
+
+			if t.Task.Summary {
+				fIdentity.Checksum = &specs.FileChecksum{
+					Sha512:  hashes.Sha512(),
+					Md5:     hashes.MD5(),
+					Blake2b: hashes.Blake2b(),
+				}
 			}
 		}
 
+		if t.Task.Summary && fIdentity.Name != "" {
+			t.summary.AddFile(fIdentity)
+		}
 	}
 
 	tarWriter.Flush()
@@ -366,6 +456,10 @@ func (t *TarFormers) RunTask(task *specs.SpecFile, dir string) error {
 	}
 
 	t.Task = task
+
+	if t.Task.Summary {
+		t.summary = specs.NewTaskSummary()
+	}
 
 	_, err := t.CreateDir(dir, 0755)
 	if err != nil {
@@ -429,15 +523,20 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 
 		absPath := "/" + header.Name
 		targetPath := filepath.Join(dir, header.Name)
-		var name string
+		var name, linkName string
+
+		if header.Typeflag == tar.TypeLink {
+			linkName = header.Linkname
+		}
 
 		// Call file handler also for file that could be skipped and permit
 		// to notify this to users.
 		if t.HasFileHandler() && t.Task.IsFileTriggered(absPath) {
 			opts := TarFileOperation{
-				Rename:  false,
-				NewName: "",
-				Skip:    false,
+				Rename:      false,
+				NewName:     "",
+				NewLinkname: "",
+				Skip:        false,
 			}
 
 			err := t.fileHandler(absPath, dir, header, tarReader, &opts, t)
@@ -459,6 +558,9 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 				}
 
 				targetPath = filepath.Join(dir, name)
+				if opts.NewLinkname != "" {
+					linkName = opts.NewLinkname
+				}
 			} else {
 				name = header.Name
 			}
@@ -469,7 +571,21 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 				targetPath = filepath.Join(dir, rename)
 			}
 			// Drop initial / for header name
-			name = rename[1:]
+			if rename[0:1] == "/" {
+				name = rename[1:]
+			} else {
+				name = rename
+			}
+			if linkName != "" {
+				rename = t.Task.GetRename(linkName)
+				// Drop initial /
+				if rename[0:1] == "/" {
+					linkName = rename[1:]
+				} else {
+					linkName = rename
+				}
+			}
+
 		}
 
 		if t.Task.IsPath2Skip(absPath) {
@@ -486,6 +602,9 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 				header.Gid, info.Mode(), header.Linkname))
 		}
 
+		fIdentity := specs.NewFileIdentity(header.Typeflag, name)
+		fIdentity.Size = header.Size
+
 		switch header.Typeflag {
 		case tar.TypeDir:
 			newDir, err = t.CreateDir(targetPath, info.Mode())
@@ -494,7 +613,8 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 					targetPath, err.Error())
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			err = t.CreateFile(dir, name, info.Mode(), tarReader, header)
+			fIdentity.Checksum, err = t.CreateFile(
+				dir, name, info.Mode(), tarReader, header)
 			if err != nil {
 				return err
 			}
@@ -504,7 +624,7 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 			links = append(links,
 				specs.Link{
 					Path:     targetPath,
-					Linkname: filepath.Join(dir, header.Linkname),
+					Linkname: filepath.Join(dir, linkName),
 					Name:     name,
 					Mode:     info.Mode(),
 					TypeFlag: header.Typeflag,
@@ -540,6 +660,10 @@ func (t *TarFormers) HandleTarFlow(tarReader *tar.Reader, dir string) error {
 					return err
 				}
 			}
+		}
+
+		if t.Task.Summary && fIdentity.Name != "" {
+			t.summary.AddFile(fIdentity)
 		}
 
 	}

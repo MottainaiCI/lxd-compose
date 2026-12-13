@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2021  Daniele Rondina <geaaru@sabayonlinux.org>
+Copyright © 2021-2026 Daniele Rondina <geaaru@macaronios.org>
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -25,6 +25,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	specs "github.com/geaaru/tar-formers/pkg/specs"
+	"github.com/geaaru/tar-formers/pkg/tools"
 )
 
 type inodeResource struct {
@@ -38,6 +41,14 @@ func (t *TarFormers) InjectFile2Writer(tw *tar.Writer,
 
 	s := *stat
 	imap := *iMap
+
+	// Sockets cannot be represented in a tar archive and
+	// tar.FileInfoHeader returns an error for them. Skip them instead of
+	// aborting the whole archive flow (GNU tar ignores sockets as well).
+	if s.Mode()&fs.ModeSocket != 0 {
+		t.Logger.Debug(fmt.Sprintf("Skipping socket %s", file))
+		return nil
+	}
 
 	if fnewname == "" {
 		fnewname = file
@@ -144,6 +155,13 @@ func (t *TarFormers) InjectFile2Writer(tw *tar.Writer,
 			file, err.Error())
 	}
 
+	fIdentity := specs.NewFileIdentity(header.Typeflag, header.Name)
+	fIdentity.Size = header.Size
+
+	if t.TaskWriter.Summary && fIdentity.Name != "" {
+		t.summary.AddFile(fIdentity)
+	}
+
 	switch header.Typeflag {
 	case tar.TypeDir:
 		return nil
@@ -159,6 +177,11 @@ func (t *TarFormers) InjectFile2Writer(tw *tar.Writer,
 		))
 		return nil
 
+	case tar.TypeFifo, tar.TypeChar, tar.TypeBlock:
+		// These entries have no data payload: their header only describes
+		// the inode type. Opening a FIFO for reading blocks until a writer
+		// opens the other end, which would hang the whole archive flow.
+		return nil
 	}
 
 	f, err := os.Open(file)
@@ -169,10 +192,28 @@ func (t *TarFormers) InjectFile2Writer(tw *tar.Writer,
 	}
 	defer f.Close()
 
-	_, err = io.Copy(tw, f)
+	var writer io.Writer = tw
+	hashes := tools.NewFileHashesWriter()
+
+	if t.TaskWriter.Summary {
+		writer = io.MultiWriter(
+			tw,
+			hashes,
+		)
+	}
+
+	_, err = io.Copy(writer, f)
 	if err != nil {
 		return fmt.Errorf("Error on copy data for file %s: %s",
 			file, err.Error())
+	}
+
+	if t.TaskWriter.Summary {
+		fIdentity.Checksum = &specs.FileChecksum{
+			Sha512:  hashes.Sha512(),
+			Md5:     hashes.MD5(),
+			Blake2b: hashes.Blake2b(),
+		}
 	}
 
 	return nil
