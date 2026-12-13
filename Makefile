@@ -1,4 +1,6 @@
 GOLANG_VERSION=$(shell go env GOVERSION)
+GOBIN := $(shell go env GOPATH)/bin/
+GINKGO := $(GOBIN)/ginkgo
 
 # go tool nm ./luet | grep Commit
 override LDFLAGS += -X "github.com/MottainaiCI/lxd-compose/cmd.BuildTime=$(shell date -u '+%Y-%m-%d %I:%M:%S %Z')"
@@ -41,10 +43,8 @@ clean:
 deps:
 	go env
 	# Installing dependencies...
-	GO111MODULE=on go install -mod=mod golang.org/x/lint/golint
-	GO111MODULE=on go install -mod=mod github.com/onsi/ginkgo/v2/ginkgo
-	go get github.com/onsi/gomega/...
-	ginkgo version
+	GOBIN=$(GOBIN) go install -mod=mod github.com/onsi/ginkgo/v2/ginkgo
+	$(GINKGO) version
 
 .PHONY: build
 build:
