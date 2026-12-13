@@ -66,7 +66,7 @@ vendor:
 .PHONY: goreleaser-snapshot
 goreleaser-snapshot:
 	rm -rf dist/ || true
-	goreleaser release --skip=validate,publish --snapshot --verbose
+	GOVERSION=$(GOLANG_VERSION) goreleaser release --skip=validate,publish --snapshot --verbose
 
 run-tasks: build
 	@cd tests/tasks && ../../lxd-compose a lxd-compose-ubuntu --destroy
