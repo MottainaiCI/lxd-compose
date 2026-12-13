@@ -16,6 +16,9 @@
 
 set -euo pipefail
 
+GOBIN=$(go env GOPATH)/bin/
+GINKGO=${GOBIN}/ginkgo
+
 covermode=${COVERMODE:-atomic}
 coverdir=$(mktemp -d /tmp/coverage.XXXXXXXXXX)
 profile="${coverdir}/cover.out"
@@ -23,7 +26,7 @@ coveragetxt="coverage.txt"
 
 
 generate_cover_data() {
-  ginkgo -flake-attempts=3 -fail-fast -cover -r --covermode=atomic .
+  ${GINKGO} -flake-attempts=3 -fail-fast -cover -r --covermode=atomic .
   cp coverprofile.out "$profile"
   mv coverprofile.out ${coveragetxt}
 }
