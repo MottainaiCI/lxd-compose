@@ -21,7 +21,7 @@ const (
 
 Mottainai - LXD Compose Integrator`
 
-	LXD_COMPOSE_VERSION = `0.39.1`
+	LXD_COMPOSE_VERSION = `0.40.0`
 )
 
 var (
