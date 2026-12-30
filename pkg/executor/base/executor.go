@@ -58,6 +58,15 @@ func ParseInstanceType(t string) (string, error) {
 	return "", fmt.Errorf("invalid instance type %q: use container or vm", t)
 }
 
+// InstanceLabel returns the name to use on the messages for a type of instance,
+// as option or as value of the server.
+func InstanceLabel(t string) string {
+	if t, err := ParseInstanceType(t); err == nil && t == InstanceTypeVM {
+		return "virtual machine"
+	}
+	return "container"
+}
+
 type PurgeOpts struct {
 	All         bool
 	Fingerprint string
@@ -119,6 +128,9 @@ func (e *BaseExecutor) GetInstanceType() string {
 	}
 	return e.InstanceType
 }
+
+// GetInstanceLabel returns the name of the type on the messages.
+func (e *BaseExecutor) GetInstanceLabel() string { return InstanceLabel(e.InstanceType) }
 
 func (e *BaseExecutor) IsVM() bool          { return e.InstanceType == InstanceTypeVM }
 func (e *BaseExecutor) SetForceStop(v bool) { e.ForceStop = v }

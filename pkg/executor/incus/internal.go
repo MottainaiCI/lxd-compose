@@ -89,7 +89,7 @@ func (e *IncusExecutor) LaunchContainerType(name, fingerprint string, profiles [
 	// Extract the container name
 	opInfo, err = remoteOperation.GetTarget()
 	if err != nil {
-		return fmt.Errorf("error on retrieve opInfo for container: %s", err)
+		return fmt.Errorf("error on retrieve opInfo for %s: %s", e.GetInstanceLabel(), err)
 	}
 
 	// LXD instance with operation_metadata_entity_url doesn't supply attributes
@@ -97,7 +97,7 @@ func (e *IncusExecutor) LaunchContainerType(name, fingerprint string, profiles [
 	if e.Client.HasExtension("operation_metadata_entity_url") {
 		_, ok := opInfo.Metadata["entity_url"]
 		if !ok {
-			return fmt.Errorf("didn't get any affected image, container or snapshot from server")
+			return fmt.Errorf("didn't get any affected image, instance or snapshot from server")
 		}
 	} else {
 		instances, ok := opInfo.Resources["instances"]
@@ -105,7 +105,7 @@ func (e *IncusExecutor) LaunchContainerType(name, fingerprint string, profiles [
 			// Try using the older "containers" field
 			instances, ok = opInfo.Resources["containers"]
 			if !ok || len(instances) == 0 {
-				return fmt.Errorf("didn't get any affected image, container or snapshot from server")
+				return fmt.Errorf("didn't get any affected image, instance or snapshot from server")
 			}
 		}
 	}
@@ -155,24 +155,25 @@ func (e *IncusExecutor) DoAction2Container(name, action string) error {
 	if err != nil {
 		if action == "stop" {
 			e.Emitter.WarnLog(false,
-				fmt.Sprintf("Container %s not found. Already stopped nothing to do.", name))
+				fmt.Sprintf("Instance %s not found. Already stopped nothing to do.", name))
 			return nil
 		}
 		return err
 	}
 	ephemeral = instance.Ephemeral
+	label := base.InstanceLabel(instance.Type)
 	containerStatus = instance.Status
 
 	if action == "start" && containerStatus == "Started" {
 		e.Emitter.WarnLog(false,
-			fmt.Sprintf("Container %s is already started!", name))
+			fmt.Sprintf("The %s %s is already started!", label, name))
 		return nil
 	} else if action == "stop" && containerStatus == "Stopped" {
 
 		if ephemeral {
 			// POST: the container is stopped and/or in a weird status. I delete it.
 			e.Emitter.WarnLog(false,
-				fmt.Sprintf("Container %s is already stopped but ephemeral. Forcing delete.", name))
+				fmt.Sprintf("The %s %s is already stopped but ephemeral. Forcing delete.", label, name))
 
 			var currOper incus.Operation
 
@@ -180,14 +181,14 @@ func (e *IncusExecutor) DoAction2Container(name, action string) error {
 			currOper, err = e.Client.DeleteInstance(name)
 
 			if err != nil {
-				e.Emitter.ErrorLog(false, "Error on delete container: "+err.Error())
+				e.Emitter.ErrorLog(false, "Error on delete "+label+": "+err.Error())
 				return err
 			}
 			_ = e.WaitOperation(currOper, nil)
 
 		} else {
 			e.Emitter.WarnLog(false,
-				fmt.Sprintf("Container %s is already stopped!", name))
+				fmt.Sprintf("The %s %s is already stopped!", label, name))
 		}
 		return nil
 	}
@@ -202,7 +203,7 @@ func (e *IncusExecutor) DoAction2Container(name, action string) error {
 	operation, err = e.Client.UpdateInstanceState(name, req, "")
 
 	if err != nil {
-		e.Emitter.ErrorLog(false, "Error on update container state: "+err.Error())
+		e.Emitter.ErrorLog(false, "Error on update "+label+" state: "+err.Error())
 		return err
 	}
 
@@ -221,7 +222,7 @@ func (e *IncusExecutor) DoAction2Container(name, action string) error {
 	progress.Done("")
 	if err != nil {
 		e.Emitter.ErrorLog(false,
-			fmt.Sprintf("Error on stop container %s: %s", name, err))
+			fmt.Sprintf("Error on %s %s %s: %s", action, label, name, err))
 		return err
 	}
 
@@ -527,7 +528,7 @@ func (l *IncusExecutor) CreateImageFromContainer(containerName string, aliases [
 	}
 
 	l.Emitter.InfoLog(false, fmt.Sprintf(
-		"For container %s created image %s. Adding aliases %s to image.",
+		"For instance %s created image %s. Adding aliases %s to image.",
 		containerName, fingerprint, aliases))
 
 	for _, alias := range imageAliases {

@@ -75,7 +75,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 					os.Exit(1)
 				}
 
-				composer.Logger.Info(":rocket:Backup containers for project " + proj + "...")
+				composer.Logger.Info(":rocket:Backup instances for project " + proj + "...")
 				pObj := env.GetProjectByName(proj)
 
 				for _, grp := range *pObj.GetGroups() {
@@ -120,7 +120,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 						if err != nil {
 							fmt.Println(
 								fmt.Sprintf(
-									"Error on check if the container %s is present: %s. Skipping.",
+									"Error on check if the instance %s is present: %s. Skipping.",
 									node.GetName(), err.Error()))
 							ret = 1
 							continue
@@ -129,7 +129,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 						if !originPresent {
 							fmt.Println(
 								fmt.Sprintf(
-									"Container %s is not present on group %s. Skipped.",
+									"Instance %s is not present on group %s. Skipped.",
 									node.GetName(), grp.Name,
 								))
 							continue
@@ -139,7 +139,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 						if err != nil {
 							fmt.Println(
 								fmt.Sprintf(
-									"Error on check if the container %s is present: %s. Skipping.",
+									"Error on check if the instance %s is present: %s. Skipping.",
 									backupName, err.Error()))
 							ret = 1
 							continue
@@ -148,7 +148,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 						if present {
 							composer.Logger.InfoC(
 								fmt.Sprintf(
-									":icecream:%s Container already present :check_mark:.",
+									":icecream:%s Instance already present :check_mark:.",
 									composer.Logger.Aurora.BrightCyan(
 										fmt.Sprintf("[%s]", backupName))))
 						} else {
@@ -158,7 +158,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 							if err != nil {
 								fmt.Println(
 									fmt.Sprintf(
-										"Error on check copy container %s: %s. Skipping.",
+										"Error on copy of the instance %s: %s. Skipping.",
 										node.GetName(), err.Error()))
 								ret = 1
 								continue
@@ -166,7 +166,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 
 							composer.Logger.InfoC(
 								fmt.Sprintf(
-									":icecream:%s Container %s copied. :check_mark:",
+									":icecream:%s Instance %s copied. :check_mark:",
 									composer.Logger.Aurora.Bold(
 										composer.Logger.Aurora.BrightCyan(
 											fmt.Sprintf("[%s]", backupName))),
@@ -187,7 +187,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 								if err != nil {
 									composer.Logger.Error(
 										fmt.Sprintf(
-											"Error on removing profiles from %s container: %s",
+											"Error on removing profiles from the instance %s: %s",
 											backupName, err.Error()),
 									)
 									ret = 1
@@ -205,7 +205,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 							if err != nil {
 								composer.Logger.Error(
 									fmt.Sprintf(
-										"Error on retrieve the list of container"))
+										"Error on retrieve the list of the instances"))
 								ret = 1
 								continue
 							}
@@ -231,13 +231,13 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 									cname := node.GetName() + "-" + matchedDates[i]
 									composer.Logger.InfoC(
 										composer.Logger.Aurora.Bold(
-											fmt.Sprintf(":knife:[%s] Removing container...",
+											fmt.Sprintf(":knife:[%s] Removing instance...",
 												cname)))
 
 									err := executor.DeleteContainer(cname)
 									if err != nil {
 										composer.Logger.Warning(
-											fmt.Sprintf("error on removing container %s: %s",
+											fmt.Sprintf("error on removing instance %s: %s",
 												cname, err.Error()))
 										ret = 1
 									}
@@ -252,7 +252,7 @@ func newBackupCommand(config *specs.LxdComposeConfig) *cobra.Command {
 			}
 
 			if ret != 0 {
-				fmt.Println("Not all containers are been copy correctly.")
+				fmt.Println("Not all instances are been copy correctly.")
 
 			} else {
 				composer.Logger.InfoC(

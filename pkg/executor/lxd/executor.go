@@ -45,7 +45,7 @@ func (e *LxdExecutor) CreateContainer(name, fingerprint, imageServer string, pro
 
 func (e *LxdExecutor) CreateContainerWithConfig(name, fingerprint, imageServer string, profiles []string, configMap map[string]string) error {
 	if name == "" {
-		return errors.New("Invalid container name")
+		return errors.New("Invalid instance name")
 	}
 
 	// Check if container is already present.
@@ -58,7 +58,7 @@ func (e *LxdExecutor) CreateContainerWithConfig(name, fingerprint, imageServer s
 
 	if isPresent {
 		e.Emitter.InfoLog(false, logger.Aurora.Bold(logger.Aurora.BrightCyan(
-			">>> Container "+name+" already present. Nothing to do. - :check_mark:")))
+			">>> Instance "+name+" already present. Nothing to do. - :check_mark:")))
 		return nil
 	}
 
@@ -70,10 +70,10 @@ func (e *LxdExecutor) CreateContainerWithConfig(name, fingerprint, imageServer s
 	}
 
 	e.Emitter.InfoLog(true, logger.Aurora.Bold(logger.Aurora.BrightCyan(
-		">>> Creating container "+name+"... - :factory:")))
+		">>> Creating "+e.GetInstanceLabel()+" "+name+"... - :factory:")))
 	err = e.LaunchContainerWithConfig(name, imageFingerprint, profiles, configMap)
 	if err != nil {
-		logger.Error("Creating container error: " + err.Error())
+		logger.Error("Creating " + e.GetInstanceLabel() + " error: " + err.Error())
 		return err
 	}
 
@@ -172,7 +172,7 @@ func (e *LxdExecutor) CopyContainerOnInstance(
 
 	// Watch the background operation
 	progress := lxd_cli.ProgressRenderer{
-		Format: "Copy container: %s",
+		Format: "Copy " + base.InstanceLabel(entry.Type) + ": %s",
 		Quiet:  false,
 	}
 
@@ -192,34 +192,36 @@ func (e *LxdExecutor) CopyContainerOnInstance(
 	progress.Done("")
 
 	e.Emitter.DebugLog(false,
-		fmt.Sprintf("Container %s copy to %s.", containerName, newContainerName))
+		fmt.Sprintf("Instance %s copy to %s.", containerName, newContainerName))
 
 	return nil
 }
 
 func (e *LxdExecutor) DeleteContainer(containerName string) error {
 
-	ephemeral, err := e.IsEphemeralContainer(containerName)
+	instance, _, err := e.LxdClient.GetInstance(containerName)
 	if err != nil {
 		e.Emitter.ErrorLog(false,
-			fmt.Sprintf("Error on retrieve info of the container %s", containerName))
+			fmt.Sprintf("Error on retrieve info of the instance %s", containerName))
 		return err
 	}
+
+	label := base.InstanceLabel(instance.Type)
 
 	err = e.DoAction2Container(containerName, "stop")
 	if err != nil {
-		e.Emitter.ErrorLog(false, "Error on stop container: "+err.Error())
+		e.Emitter.ErrorLog(false, "Error on stop "+label+": "+err.Error())
 		return err
 	}
 
-	if !ephemeral {
+	if !instance.Ephemeral {
 		var currOper lxd.Operation
 		var err error
 
 		// Delete container (set force true considering that is been stopped before)
 		currOper, err = e.LxdClient.DeleteInstance(containerName, true)
 		if err != nil {
-			e.Emitter.ErrorLog(false, "Error on delete container: "+err.Error())
+			e.Emitter.ErrorLog(false, "Error on delete "+label+": "+err.Error())
 			return err
 		}
 		_ = e.WaitOperation(currOper, nil)
@@ -249,9 +251,9 @@ func (e *LxdExecutor) WaitIpOfContainer(containerName string, timeout int64) err
 		}
 
 		if len(instances) == 0 {
-			return errors.New("No container found with name " + containerName)
+			return errors.New("No instance found with name " + containerName)
 		} else if len(instances) > 1 {
-			return errors.New("Found multiple container with name " + containerName)
+			return errors.New("Found multiple instances with name " + containerName)
 		}
 
 		c := instances[0]

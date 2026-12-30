@@ -106,6 +106,7 @@ type LxdCExecutor interface {
 	GetLegacyApi() bool
 	SetInstanceType(t string) error
 	GetInstanceType() string
+	GetInstanceLabel() string
 	SetForceStop(v bool)
 	AddRemote2Exclude(remote string)
 	SetExcludedRemotes(remotes []string)

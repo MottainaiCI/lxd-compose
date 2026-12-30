@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/MottainaiCI/lxd-compose/pkg/executor"
+	base "github.com/MottainaiCI/lxd-compose/pkg/executor/base"
 	specs "github.com/MottainaiCI/lxd-compose/pkg/specs"
 )
 
@@ -95,7 +96,7 @@ func (i *LxdCInstance) DestroyGroup(group *specs.LxdCGroup, proj *specs.LxdCProj
 
 		isPresent, err := executor.IsPresentContainer(node.GetName())
 		if err != nil {
-			i.Logger.Error("Error on check if container " + node.GetName() +
+			i.Logger.Error("Error on check if " + base.InstanceLabel(group.InstanceType) + " " + node.GetName() +
 				" is present: " + err.Error())
 			return err
 		}
@@ -111,7 +112,7 @@ func (i *LxdCInstance) DestroyGroup(group *specs.LxdCGroup, proj *specs.LxdCProj
 
 			err = executor.DeleteContainer(node.GetName())
 			if err != nil {
-				i.Logger.Error("Error on destroy container " + node.GetName() +
+				i.Logger.Error("Error on destroy " + base.InstanceLabel(group.InstanceType) + " " + node.GetName() +
 					": " + err.Error())
 				return err
 			}

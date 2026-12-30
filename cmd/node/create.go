@@ -99,7 +99,7 @@ func NewCreateCommand(config *specs.LxdComposeConfig) *cobra.Command {
 				executor.SetP2PMode(config.GetGeneral().P2PMode)
 
 				// Create container
-				fmt.Println("Creating ... ", n)
+				fmt.Println("Creating "+executor.GetInstanceLabel()+" ... ", n)
 
 				profiles := []string{}
 				profiles = append(profiles, grp.CommonProfiles...)
@@ -110,7 +110,7 @@ func NewCreateCommand(config *specs.LxdComposeConfig) *cobra.Command {
 				err := executor.CreateContainerWithConfig(n, nodeConf.ImageSource,
 					nodeConf.ImageRemoteServer, profiles, configMap)
 				if err != nil {
-					fmt.Println("Error on create container "+n+":", err.Error())
+					fmt.Println("Error on create "+executor.GetInstanceLabel()+" "+n+":", err.Error())
 					os.Exit(1)
 				}
 

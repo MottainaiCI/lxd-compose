@@ -418,7 +418,7 @@ func (i *LxdCInstance) ApplyGroup(group *specs.LxdCGroup, proj *specs.LxdCProjec
 
 		isPresent, err := executor.IsPresentContainer(node.GetName())
 		if err != nil {
-			i.Logger.Error("Error on check if container " +
+			i.Logger.Error("Error on check if " + base.InstanceLabel(group.InstanceType) + " " +
 				node.GetName() + " is present: " + err.Error())
 			return err
 		}
@@ -446,7 +446,8 @@ func (i *LxdCInstance) ApplyGroup(group *specs.LxdCGroup, proj *specs.LxdCProjec
 			isRunning, err := executor.IsRunningContainer(node.GetName())
 			if err != nil {
 				i.Logger.Error(
-					fmt.Sprintf("Error on check if container %s is running: %s",
+					fmt.Sprintf("Error on check if %s %s is running: %s",
+						base.InstanceLabel(group.InstanceType),
 						node.GetName(), err.Error()))
 				return err
 			}
@@ -502,7 +503,7 @@ func (i *LxdCInstance) ApplyGroup(group *specs.LxdCGroup, proj *specs.LxdCProjec
 				//       and destroyed.
 				err = executor.DeleteContainer(node.GetName())
 				if err != nil {
-					i.Logger.Error("Error on destroy container " + node.GetName() +
+					i.Logger.Error("Error on destroy " + base.InstanceLabel(group.InstanceType) + " " + node.GetName() +
 						": " + err.Error())
 					return err
 				}
@@ -544,7 +545,8 @@ func (i *LxdCInstance) ApplyGroup(group *specs.LxdCGroup, proj *specs.LxdCProjec
 					err = executor.StartContainer(node.GetName())
 					if err != nil {
 						i.Logger.Error(
-							fmt.Sprintf("Error on start container %s: %s",
+							fmt.Sprintf("Error on start %s %s: %s",
+								base.InstanceLabel(group.InstanceType),
 								node.GetName(), err.Error()))
 						return err
 					}
@@ -695,8 +697,8 @@ func (i *LxdCInstance) createInstance(
 	err = executor.CreateContainerWithConfig(node.GetName(), node.ImageSource,
 		node.ImageRemoteServer, profiles, configMap)
 	if err != nil {
-		i.Logger.Error("Error on create container " +
-			node.GetName() + ":" + err.Error())
+		i.Logger.Error("Error on create " + base.InstanceLabel(group.InstanceType) + " " +
+			node.GetName() + ": " + err.Error())
 		return err
 	}
 

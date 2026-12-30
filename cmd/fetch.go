@@ -83,8 +83,8 @@ func newFetchCommand(config *specs.LxdComposeConfig) *cobra.Command {
 					for _, node := range grp.Nodes {
 
 						key := fmt.Sprintf(
-							"%s|%s|%s",
-							grp.Connection, node.ImageSource, node.ImageRemoteServer,
+							"%s|%s|%s|%s",
+							grp.Connection, node.ImageSource, node.ImageRemoteServer, grp.InstanceType,
 						)
 
 						if _, ok := mapExecutors[key]; !ok {
@@ -103,6 +103,14 @@ func newFetchCommand(config *specs.LxdComposeConfig) *cobra.Command {
 										grp.GetName(), grp.Connection, err.Error()))
 								fmt.Println("Skipping group", grp.Name)
 								ret = 1
+							}
+
+							err = executor.SetInstanceType(grp.InstanceType)
+							if err != nil {
+								fmt.Println("Error on group "+grp.Name+":", err.Error())
+								fmt.Println("Skipping group", grp.Name)
+								ret = 1
+								continue
 							}
 
 							executor.SetP2PMode(config.GetGeneral().P2PMode)
@@ -135,8 +143,8 @@ func newFetchCommand(config *specs.LxdComposeConfig) *cobra.Command {
 							imageData[1], imageData[0], testProfiles)
 						if err != nil {
 							composer.Logger.Error(
-								fmt.Sprintf("Error on create container with image %s for group %s: %s",
-									imageData[1], key, err.Error()))
+								fmt.Sprintf("Error on create %s with image %s for group %s: %s",
+									executor.GetInstanceLabel(), imageData[1], key, err.Error()))
 						}
 
 						composer.Logger.Info(fmt.Sprintf(
@@ -149,8 +157,8 @@ func newFetchCommand(config *specs.LxdComposeConfig) *cobra.Command {
 						err = executor.DeleteContainer("test-image")
 						if err != nil {
 							composer.Logger.Error(
-								fmt.Sprintf("Error on delete container with image %s for group %s: %s",
-									imageData[1], imageData[0], err.Error()))
+								fmt.Sprintf("Error on delete %s with image %s for group %s: %s",
+									executor.GetInstanceLabel(), imageData[1], imageData[0], err.Error()))
 						}
 
 					}
