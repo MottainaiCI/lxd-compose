@@ -280,6 +280,8 @@ type LxdCGroup struct {
 	Config         map[string]string `json:"config,omitempty" yaml:"config,omitempty"`
 
 	Ephemeral bool `json:"ephemeral,omitempty" yaml:"ephemeral,omitempty"`
+	// InstanceType is the type of the nodes: container (default) or vm.
+	InstanceType string `json:"instance_type,omitempty" yaml:"instance_type,omitempty"`
 
 	Nodes       []LxdCNode `json:"nodes" yaml:"nodes"`
 	NodesPrefix string     `json:"nodes_prefix,omitempty" yaml:"nodes_prefix,omitempty"`

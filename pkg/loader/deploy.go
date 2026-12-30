@@ -386,6 +386,10 @@ func (i *LxdCInstance) ApplyGroup(group *specs.LxdCGroup, proj *specs.LxdCProjec
 		i.Config.GetGeneral().LxdConfDir, []string{}, group.Ephemeral,
 		i.Config.GetLogging().CmdsOutput,
 		i.Config.GetLogging().RuntimeCmdsOutput)
+	err = executor.SetInstanceType(group.InstanceType)
+	if err != nil {
+		return fmt.Errorf("group %s: %w", group.Name, err)
+	}
 	err = executor.Setup()
 	if err != nil {
 		return err

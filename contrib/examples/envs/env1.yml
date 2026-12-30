@@ -256,6 +256,9 @@ projects:
         # Create the environment container as ephemeral or not.
         ephemeral: {{ .Values.ephemeral | default "true" }}
 
+        # Type of the instances: container (default) or vm.
+        # instance_type: vm
+
         config:
           "user.groupkey": "value1"
 

@@ -56,6 +56,7 @@ func (g *LxdCGroup) GetName() string             { return g.Name }
 func (g *LxdCGroup) GetDescription() string      { return g.Description }
 func (g *LxdCGroup) GetConnection() string       { return g.Connection }
 func (g *LxdCGroup) IsEphemeral() bool           { return g.Ephemeral }
+func (g *LxdCGroup) GetInstanceType() string     { return g.InstanceType }
 func (g *LxdCGroup) GetCommonProfiles() []string { return g.CommonProfiles }
 func (g *LxdCGroup) GetNodes() *[]LxdCNode       { return &g.Nodes }
 

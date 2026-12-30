@@ -89,6 +89,12 @@ func NewCreateCommand(config *specs.LxdComposeConfig) *cobra.Command {
 					os.Exit(1)
 				}
 
+				err = executor.SetInstanceType(grp.InstanceType)
+				if err != nil {
+					fmt.Println("Error on group "+grp.Name+":", err.Error())
+					os.Exit(1)
+				}
+
 				// Set p2p mode
 				executor.SetP2PMode(config.GetGeneral().P2PMode)
 

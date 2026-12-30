@@ -85,11 +85,14 @@ func (e *IncusExecutor) StopContainer(name string) error {
 }
 
 func (e *IncusExecutor) StartContainer(name string) error {
-	return e.DoAction2Container(name, "start")
+	if err := e.DoAction2Container(name, "start"); err != nil {
+		return err
+	}
+	return e.WaitAgentOfVM(name, base.VMAgentTimeout)
 }
 
 func (e *IncusExecutor) GetContainerList() ([]string, error) {
-	return e.Client.GetInstanceNames(incus_api.InstanceTypeContainer)
+	return e.Client.GetInstanceNames(incus_api.InstanceTypeAny)
 }
 
 func (e *IncusExecutor) IsRunningContainer(name string) (bool, error) {
@@ -235,7 +238,7 @@ func (e *IncusExecutor) WaitIpOfContainer(containerName string, timeout int64) e
 	withoutIp := true
 	for withoutIp && diff < timeout {
 		instances, err := e.Client.GetInstancesFullWithFilter(
-			incus_api.InstanceTypeContainer,
+			incus_api.InstanceTypeAny,
 			filters,
 		)
 		if err != nil {
@@ -278,4 +281,35 @@ func (e *IncusExecutor) WaitIpOfContainer(containerName string, timeout int64) e
 	}
 
 	return nil
+}
+
+// WaitAgentOfVM waits until the agent of a virtual machine is available. The
+// commands and the copy of the files are executed through it. The image must
+// contain the agent, as those of the public remotes.
+func (e *IncusExecutor) WaitAgentOfVM(name string, timeout int64) error {
+	instance, _, err := e.Client.GetInstance(name)
+	if err != nil {
+		return err
+	}
+	if instance.Type != base.InstanceTypeVM {
+		return nil
+	}
+	end := time.Now().Add(time.Duration(timeout) * time.Second)
+	for {
+		state, _, err := e.Client.GetInstanceState(name)
+		if err != nil {
+			return err
+		}
+		// The number of processes is supplied by the agent.
+		if state.Processes > 0 {
+			return nil
+		}
+		if state.StatusCode == incus_api.Stopped || state.StatusCode == incus_api.Error {
+			return fmt.Errorf("the virtual machine %s is %s", name, state.Status)
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the agent of the virtual machine %s isn't available after %d seconds", name, timeout)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }

@@ -85,11 +85,14 @@ func (e *LxdExecutor) StopContainer(name string) error {
 }
 
 func (e *LxdExecutor) StartContainer(name string) error {
-	return e.DoAction2Container(name, "start")
+	if err := e.DoAction2Container(name, "start"); err != nil {
+		return err
+	}
+	return e.WaitAgentOfVM(name, base.VMAgentTimeout)
 }
 
 func (e *LxdExecutor) GetContainerList() ([]string, error) {
-	return e.LxdClient.GetInstanceNames(lxd_api.InstanceTypeContainer)
+	return e.LxdClient.GetInstanceNames(lxd_api.InstanceTypeAny)
 }
 
 func (e *LxdExecutor) IsRunningContainer(name string) (bool, error) {
@@ -236,7 +239,7 @@ func (e *LxdExecutor) WaitIpOfContainer(containerName string, timeout int64) err
 	for withoutIp && diff < timeout {
 		instances, err := e.LxdClient.GetInstancesFull(
 			lxd.GetInstancesFullArgs{
-				InstanceType: lxd_api.InstanceTypeContainer,
+				InstanceType: lxd_api.InstanceTypeAny,
 				Filters:      filters,
 			},
 		)
@@ -280,4 +283,35 @@ func (e *LxdExecutor) WaitIpOfContainer(containerName string, timeout int64) err
 	}
 
 	return nil
+}
+
+// WaitAgentOfVM waits until the agent of a virtual machine is available. The
+// commands and the copy of the files are executed through it. The image must
+// contain the agent, as those of the public remotes.
+func (e *LxdExecutor) WaitAgentOfVM(name string, timeout int64) error {
+	instance, _, err := e.LxdClient.GetInstance(name)
+	if err != nil {
+		return err
+	}
+	if instance.Type != base.InstanceTypeVM {
+		return nil
+	}
+	end := time.Now().Add(time.Duration(timeout) * time.Second)
+	for {
+		state, _, err := e.LxdClient.GetInstanceState(name)
+		if err != nil {
+			return err
+		}
+		// The number of processes is supplied by the agent.
+		if state.Processes > 0 {
+			return nil
+		}
+		if state.StatusCode == lxd_api.Stopped || state.StatusCode == lxd_api.Error {
+			return fmt.Errorf("the virtual machine %s is %s", name, state.Status)
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the agent of the virtual machine %s isn't available after %d seconds", name, timeout)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }

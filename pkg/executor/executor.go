@@ -31,6 +31,9 @@ type LxdCExecutor interface {
 	CopyContainerOnInstance(srcName, dstName string) error
 	DeleteContainer(name string) error
 	WaitIpOfContainer(name string, timeout int64) error
+	// WaitAgentOfVM waits for the agent of a virtual machine. It returns
+	// immediately if the instance is a container.
+	WaitAgentOfVM(name string, timeout int64) error
 
 	GetAclList() ([]string, error)
 	IsPresentACL(name string) (bool, error)
@@ -101,6 +104,9 @@ type LxdCExecutor interface {
 	GetLocalDisable() bool
 	SetLegacyApi(a bool)
 	GetLegacyApi() bool
+	SetInstanceType(t string) error
+	GetInstanceType() string
+	SetForceStop(v bool)
 	AddRemote2Exclude(remote string)
 	SetExcludedRemotes(remotes []string)
 	GetExcludedRemotes() []string

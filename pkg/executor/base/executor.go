@@ -5,6 +5,7 @@ See AUTHORS and LICENSE for the license details and contributors.
 package base
 
 import (
+	"fmt"
 	"os"
 	"os/user"
 	"path"
@@ -24,9 +25,37 @@ type BaseExecutor struct {
 	LocalDisable      bool
 	LegacyApi         bool
 
+	// InstanceType is the type of the instances created: InstanceTypeContainer
+	// (default if empty) or InstanceTypeVM.
+	InstanceType string
+	// ForceStop stops the instances without waiting for their shutdown.
+	ForceStop bool
+
 	ExcludedRemotes []string
 
 	Emitter LxdCExecutorEmitter
+}
+
+const (
+	InstanceTypeContainer = "container"
+	InstanceTypeVM        = "virtual-machine"
+
+	// VMAgentTimeout is the max time in seconds for the boot of a virtual
+	// machine and the start of its agent, needed to execute the commands and
+	// to push the files.
+	VMAgentTimeout = 180
+)
+
+// ParseInstanceType returns the type of instance of an option: container or an
+// empty string, vm or virtual-machine.
+func ParseInstanceType(t string) (string, error) {
+	switch t {
+	case "", InstanceTypeContainer:
+		return InstanceTypeContainer, nil
+	case "vm", InstanceTypeVM:
+		return InstanceTypeVM, nil
+	}
+	return "", fmt.Errorf("invalid instance type %q: use container or vm", t)
 }
 
 type PurgeOpts struct {
@@ -74,6 +103,25 @@ func (e *BaseExecutor) SetLocalDisable(v bool)                 { e.LocalDisable 
 func (e *BaseExecutor) GetLocalDisable() bool                  { return e.LocalDisable }
 func (e *BaseExecutor) SetLegacyApi(a bool)                    { e.LegacyApi = a }
 func (e *BaseExecutor) GetLegacyApi() bool                     { return e.LegacyApi }
+
+// SetInstanceType defines the type of the next instances created.
+func (e *BaseExecutor) SetInstanceType(t string) error {
+	t, err := ParseInstanceType(t)
+	if err == nil {
+		e.InstanceType = t
+	}
+	return err
+}
+
+func (e *BaseExecutor) GetInstanceType() string {
+	if e.InstanceType == "" {
+		return InstanceTypeContainer
+	}
+	return e.InstanceType
+}
+
+func (e *BaseExecutor) IsVM() bool          { return e.InstanceType == InstanceTypeVM }
+func (e *BaseExecutor) SetForceStop(v bool) { e.ForceStop = v }
 
 func (e *BaseExecutor) AddRemote2Exclude(remote string) {
 	isPresent := false

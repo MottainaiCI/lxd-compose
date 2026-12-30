@@ -44,10 +44,17 @@ func (e *IncusExecutor) LaunchContainerType(name, fingerprint string, profiles [
 		return err
 	}
 
+	if e.IsVM() && !e.Client.HasExtension("virtual-machines") {
+		return fmt.Errorf("the server doesn't support the virtual machines")
+	}
+	if t := image.Type; t != "" && t != e.GetInstanceType() {
+		return fmt.Errorf("the image %s is for the type %s and not for %s", fingerprint, t, e.GetInstanceType())
+	}
+
 	// Setup container creation request
 	req := incus_api.InstancesPost{
 		Name: name,
-		Type: incus_api.InstanceTypeContainer,
+		Type: incus_api.InstanceType(e.GetInstanceType()),
 	}
 	req.Config = configMap
 	req.Devices = devicesMap
@@ -110,7 +117,7 @@ func (e *IncusExecutor) LaunchContainerType(name, fingerprint string, profiles [
 	})
 
 	// Start container
-	return e.DoAction2Container(name, "start")
+	return e.StartContainer(name)
 }
 
 func (e *IncusExecutor) WaitOperation(rawOp interface{}, p *incus_cli.ProgressRenderer) error {
@@ -188,7 +195,7 @@ func (e *IncusExecutor) DoAction2Container(name, action string) error {
 	req := incus_api.InstanceStatePut{
 		Action:   action,
 		Timeout:  120,
-		Force:    false,
+		Force:    action == "stop" && e.ForceStop,
 		Stateful: false,
 	}
 
@@ -250,7 +257,8 @@ func (e *IncusExecutor) GetImage(image string, remote incus.ImageServer) (*incus
 		}
 
 		// Check if exists an image with input alias
-		aliasEntry, _, err = remote.GetImageAlias(image)
+		// The same alias could have an image for every type.
+		aliasEntry, _, err = remote.GetImageAliasType(e.GetInstanceType(), image)
 		if err != nil {
 			e.Emitter.DebugLog(false,
 				fmt.Sprintf("On search image with alias %s receive from remote '%s': %s",
@@ -483,7 +491,7 @@ func (l *IncusExecutor) CreateImageFromContainer(containerName string, aliases [
 	// Create the image
 	req := incus_api.ImagesPost{
 		Source: &incus_api.ImagesPostSource{
-			Type: "container",
+			Type: l.GetInstanceType(),
 			Name: containerName,
 		},
 		// CompressionAlgorithm contains name of the binary called by LXD for compression.

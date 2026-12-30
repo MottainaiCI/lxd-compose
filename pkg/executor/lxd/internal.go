@@ -44,10 +44,17 @@ func (e *LxdExecutor) LaunchContainerType(name, fingerprint string, profiles []s
 		return err
 	}
 
+	if e.IsVM() && !e.LxdClient.HasExtension("virtual-machines") {
+		return fmt.Errorf("the server doesn't support the virtual machines")
+	}
+	if t := image.Type; t != "" && t != e.GetInstanceType() {
+		return fmt.Errorf("the image %s is for the type %s and not for %s", fingerprint, t, e.GetInstanceType())
+	}
+
 	// Setup container creation request
 	req := lxd_api.InstancesPost{
 		Name: name,
-		Type: lxd_api.InstanceTypeContainer,
+		Type: lxd_api.InstanceType(e.GetInstanceType()),
 	}
 	req.Config = configMap
 	req.Devices = devicesMap
@@ -110,7 +117,7 @@ func (e *LxdExecutor) LaunchContainerType(name, fingerprint string, profiles []s
 	})
 
 	// Start container
-	return e.DoAction2Container(name, "start")
+	return e.StartContainer(name)
 }
 
 func (e *LxdExecutor) WaitOperation(rawOp interface{}, p *lxd_cli.ProgressRenderer) error {
@@ -188,7 +195,7 @@ func (e *LxdExecutor) DoAction2Container(name, action string) error {
 	req := lxd_api.InstanceStatePut{
 		Action:   action,
 		Timeout:  120,
-		Force:    false,
+		Force:    action == "stop" && e.ForceStop,
 		Stateful: false,
 	}
 
@@ -250,7 +257,8 @@ func (e *LxdExecutor) GetImage(image string, remote lxd.ImageServer) (*lxd_api.I
 		}
 
 		// Check if exists an image with input alias
-		aliasEntry, _, err = remote.GetImageAlias(image)
+		// The same alias could have an image for every type.
+		aliasEntry, _, err = remote.GetImageAliasType(e.GetInstanceType(), image)
 		if err != nil {
 			e.Emitter.DebugLog(false,
 				fmt.Sprintf("On search image with alias %s receive from remote '%s': %s",
@@ -483,7 +491,7 @@ func (l *LxdExecutor) CreateImageFromContainer(containerName string, aliases []s
 	// Create the image
 	req := lxd_api.ImagesPost{
 		Source: &lxd_api.ImagesPostSource{
-			Type: "container",
+			Type: lxd_api.SourceType(l.GetInstanceType()),
 			Name: containerName,
 		},
 		// CompressionAlgorithm contains name of the binary called by LXD for compression.
